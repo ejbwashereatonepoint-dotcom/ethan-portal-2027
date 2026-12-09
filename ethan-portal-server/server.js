@@ -88,24 +88,6 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    room TEXT NOT NULL DEFAULT 'global',
-    body TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS signals (
-    id TEXT PRIMARY KEY,
-    room TEXT NOT NULL,
-    from_user TEXT NOT NULL,
-    to_user TEXT,
-    type TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-  );
-
   CREATE TABLE IF NOT EXISTS request_votes (
     request_id TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -309,7 +291,6 @@ app.get("/api/presence", optionalAuth, (req, res) => {
   res.json({
     online: rows.length,
     users: rows.map((r) => ({
-      id: r.user_id,
       username: r.username,
       displayName: r.display_name,
       status: r.status,
@@ -427,103 +408,6 @@ app.post("/api/requests/:id/vote", auth, (req, res) => {
   const row = db.prepare("SELECT votes FROM requests WHERE id = ?").get(id);
   res.json({ votes: row.votes });
 });
-
-
-/* =========================================================
-   CHAT
-   ========================================================= */
-app.get("/api/chat", optionalAuth, (req, res) => {
-  const room = String(req.query.room || "global").slice(0, 64);
-  const after = Number(req.query.after || 0);
-  const rows = db.prepare(`
-    SELECT m.id, m.body, m.created_at, m.user_id, u.username, u.display_name
-    FROM messages m
-    JOIN users u ON u.id = m.user_id
-    WHERE m.room = ? AND m.created_at > ?
-    ORDER BY m.created_at ASC
-    LIMIT 100
-  `).all(room, after);
-  res.json(rows.map((r) => ({
-    id: r.id,
-    body: r.body,
-    at: r.created_at,
-    userId: r.user_id,
-    username: r.username,
-    displayName: r.display_name
-  })));
-});
-
-app.post("/api/chat", auth, (req, res) => {
-  const room = String(req.body.room || "global").slice(0, 64);
-  const body = String(req.body.body || "").trim().slice(0, 500);
-  if (!body) return res.status(400).json({ error: "empty message" });
-  const id = uuidv4();
-  const now = Date.now();
-  db.prepare(`
-    INSERT INTO messages (id, user_id, room, body, created_at) VALUES (?, ?, ?, ?, ?)
-  `).run(id, req.user.id, room, body, now);
-  touchPresence(req.user.id, "online");
-  const user = db.prepare("SELECT username, display_name FROM users WHERE id = ?").get(req.user.id);
-  res.json({
-    id,
-    body,
-    at: now,
-    userId: req.user.id,
-    username: user.username,
-    displayName: user.display_name
-  });
-});
-
-/* =========================================================
-   WEBRTC SIGNALING (1:1 voice)
-   ========================================================= */
-app.post("/api/signal", auth, (req, res) => {
-  const room = String(req.body.room || "call").slice(0, 64);
-  const type = String(req.body.type || "").slice(0, 32);
-  const toUser = req.body.toUser ? String(req.body.toUser).slice(0, 64) : null;
-  const payload = req.body.payload;
-  if (!type || payload === undefined) return res.status(400).json({ error: "type and payload required" });
-  const id = uuidv4();
-  const now = Date.now();
-  db.prepare(`
-    INSERT INTO signals (id, room, from_user, to_user, type, payload, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, room, req.user.id, toUser, type, JSON.stringify(payload), now);
-  // cleanup old signals (> 2 min)
-  db.prepare("DELETE FROM signals WHERE created_at < ?").run(now - 120000);
-  res.json({ id, at: now });
-});
-
-app.get("/api/signal", auth, (req, res) => {
-  const after = Number(req.query.after || 0);
-  const room = req.query.room ? String(req.query.room).slice(0, 64) : null;
-  let rows;
-  if (room) {
-    rows = db.prepare(`
-      SELECT id, room, from_user, to_user, type, payload, created_at
-      FROM signals
-      WHERE created_at > ? AND room = ? AND (to_user IS NULL OR to_user = ? OR from_user = ?)
-      ORDER BY created_at ASC LIMIT 50
-    `).all(after, room, req.user.id, req.user.id);
-  } else {
-    rows = db.prepare(`
-      SELECT id, room, from_user, to_user, type, payload, created_at
-      FROM signals
-      WHERE created_at > ? AND (to_user IS NULL OR to_user = ? OR from_user = ? OR room LIKE 'call:%')
-      ORDER BY created_at ASC LIMIT 50
-    `).all(after, req.user.id, req.user.id);
-  }
-  res.json(rows.map((r) => ({
-    id: r.id,
-    room: r.room,
-    from: r.from_user,
-    to: r.to_user,
-    type: r.type,
-    payload: JSON.parse(r.payload),
-    at: r.created_at
-  })));
-});
-
 
 /* =========================================================
    START
