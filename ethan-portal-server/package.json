@@ -1,7 +1,7 @@
 {
   "name": "ethan-portal-server",
-  "version": "2027.1.0",
-  "description": "ETHAN PORTAL://2027 backend — accounts, cloud saves, presence",
+  "version": "2027.2.0",
+  "description": "ETHAN PORTAL://2027 backend — accounts, chat, groups, profiles, saves, signaling",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
