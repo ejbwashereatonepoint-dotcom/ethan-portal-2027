@@ -14,7 +14,7 @@ const fs = require("fs");
 const PORT = process.env.PORT || 8787;
 const JWT_SECRET = process.env.JWT_SECRET || "ethan-portal-2027-change-me-in-production";
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "portal.db");
-const VERSION = "2027.12.4-staff";
+const VERSION = "2027.12.5-mod-community";
 const UPSTREAM_PROXY = process.env.UPSTREAM_PROXY || ""; // e.g. http://user:pass@vps:3128 or socks5://...
 
 // Optional strong upstream (VPS Squid/HTTP proxy). Set UPSTREAM_PROXY=http://user:pass@host:3128
@@ -1065,22 +1065,28 @@ app.post("/api/mod/promote", auth, requireRank(100), (req, res) => {
 
 app.post("/api/mod/announce", auth, requireRank(40), (req, res) => {
   const title = String(req.body.title || "Announcement").slice(0, 120);
-  const body = String(req.body.body || "").slice(0, 4000);
-  if (!body) return res.status(400).json({ error: "body required" });
+  const bodyRaw = String(req.body.body || "").slice(0, 4000);
+  if (!bodyRaw) return res.status(400).json({ error: "body required" });
   const id = uuidv4();
   const now = Date.now();
+  // Store as single body line — schema is (id, body, created_at, active)
+  const body = title && title !== "Announcement" ? (title + " — " + bodyRaw) : bodyRaw;
   try {
-    db.prepare(`INSERT INTO announcements (id, title, body, author_id, created_at) VALUES (?, ?, ?, ?, ?)`)
-      .run(id, title, body, req.user.id, now);
+    db.prepare(`INSERT INTO announcements (id, body, created_at, active) VALUES (?, ?, ?, 1)`)
+      .run(id, body, now);
   } catch (e) {
-    // fallback table shape
     try {
-      db.prepare(`INSERT INTO announcements (id, text, created_at) VALUES (?, ?, ?)`).run(id, title + " — " + body, now);
+      db.prepare(`INSERT INTO announcements (id, title, body, author_id, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .run(id, title, bodyRaw, req.user.id, now);
     } catch (e2) {
-      return res.status(500).json({ error: "announcements table missing" });
+      try {
+        db.prepare(`INSERT INTO announcements (id, text, created_at) VALUES (?, ?, ?)`).run(id, body, now);
+      } catch (e3) {
+        return res.status(500).json({ error: "announcements table missing: " + (e3 && e3.message) });
+      }
     }
   }
-  res.json({ ok: true, id });
+  res.json({ ok: true, id, body, createdAt: now });
 });
 
 
@@ -1109,16 +1115,39 @@ app.post("/api/reports", optionalAuth, (req, res) => {
 });
 
 app.get("/api/announcements", (_req, res) => {
-  const rows = db.prepare(`SELECT id, body, created_at FROM announcements WHERE active = 1 ORDER BY created_at DESC LIMIT 10`).all();
-  res.json(rows.map((r) => ({ id: r.id, body: r.body, createdAt: r.created_at })));
+  try {
+    let rows;
+    try {
+      rows = db.prepare(`SELECT id, body, created_at FROM announcements WHERE active = 1 ORDER BY created_at DESC LIMIT 20`).all();
+    } catch (_) {
+      rows = db.prepare(`SELECT id, body, created_at FROM announcements ORDER BY created_at DESC LIMIT 20`).all();
+    }
+    res.json(rows.map((r) => {
+      const body = r.body || r.text || "";
+      let title = "Announcement";
+      let text = body;
+      const sep = body.indexOf(" — ");
+      if (sep > 0 && sep < 120) {
+        title = body.slice(0, sep);
+        text = body.slice(sep + 3);
+      }
+      return { id: r.id, title, body: text, createdAt: r.created_at };
+    }));
+  } catch (e) {
+    res.json([]);
+  }
 });
 
-app.post("/api/announcements", auth, (req, res) => {
-  const body = String(req.body.body || "").trim().slice(0, 500);
+app.post("/api/announcements", auth, requireRank(40), (req, res) => {
+  const body = String(req.body.body || "").trim().slice(0, 2000);
   if (!body) return res.status(400).json({ error: "body required" });
   const id = uuidv4();
   const now = Date.now();
-  db.prepare(`INSERT INTO announcements (id, body, created_at, active) VALUES (?, ?, ?, 1)`).run(id, body, now);
+  try {
+    db.prepare(`INSERT INTO announcements (id, body, created_at, active) VALUES (?, ?, ?, 1)`).run(id, body, now);
+  } catch (e) {
+    return res.status(500).json({ error: e.message || "insert failed" });
+  }
   res.json({ id, body, createdAt: now });
 });
 
